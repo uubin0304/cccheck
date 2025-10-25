@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>YouTube CC 라이선스 확인기 v2</title>
+<style>
+  :root{--bg:#0f172a;--fg:#e5e7eb;--pri:#38bdf8;--ok:#22c55e;--warn:#facc15;--bad:#ef4444;--muted:#94a3b8;}
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Apple SD Gothic Neo,Noto Sans KR,sans-serif;background:var(--bg);color:var(--fg);padding:32px;text-align:center}
+  h1{color:var(--pri);margin:0 0 8px}
+  p.small{color:var(--muted);margin:0 0 20px}
+  .row{max-width:900px;margin:0 auto}
+  input{width:100%;max-width:720px;padding:12px 14px;border-radius:10px;border:1px solid #1f2937;background:#0b1220;color:var(--fg);font-size:16px}
+  button{margin-top:14px;padding:12px 20px;border:0;border-radius:10px;background:var(--pri);color:#001018;font-weight:700;cursor:pointer}
+  #result{margin:20px auto 0;display:inline-block;min-width:280px;padding:18px;border-radius:12px;font-weight:700}
+  #hint{margin-top:12px;color:var(--muted);font-size:13px}
+  details{max-width:820px;margin:18px auto 0;text-align:left}
+  summary{cursor:pointer}
+  pre{white-space:pre-wrap;background:#0b1220;border:1px solid #1f2937;border-radius:10px;padding:10px;color:#cbd5e1}
+  a{color:#7dd3fc}
+</style>
+</head>
+<body>
+  <h1>🔎 YouTube CC 라이선스 확인기 v2</h1>
+  <p class="small">URL 붙여넣기 ▶ 확인하기 (youtu.be / shorts 링크도 자동 인식)</p>
+
+  <div class="row">
+    <input id="urlInput" placeholder="https://www.youtube.com/watch?v=XXXXXXXXXXX"/>
+    <div>
+      <button onclick="checkLicense()">확인하기</button>
+    </div>
+    <div id="result"></div>
+    <div id="hint"></div>
+
+    <details>
+      <summary>디버그 보기</summary>
+      <pre id="debug"></pre>
+    </details>
+  </div>
+
+<script>
+function normalizeYouTubeUrl(raw){
+  try{
+    const u=new URL(raw.trim());
+    let id=null;
+
+    // youtu.be/VIDEO
+    if(u.hostname.includes('youtu.be')){
+      id=u.pathname.split('/')[1]||null;
+    }
+    // shorts/VIDEO
+    else if(u.pathname.startsWith('/shorts/')){
+      id=u.pathname.split('/')[2] ? u.pathname.split('/')[2] : u.pathname.split('/')[1];
+    }
+    // watch?v=VIDEO
+    else if(u.searchParams.get('v')){
+      id=u.searchParams.get('v');
+    }
+
+    if(!id || id.length<6){ // 간단 검증
+      return null;
+    }
+    return 'https://www.youtube.com/watch?v='+id;
+  }catch(e){
+    return null;
+  }
+}
+
+// r.jina.ai 프록시 URL 생성 (스킴 제거해 http로 붙여도 자동 리다이렉트 처리)
+function viaJina(target){
+  const noScheme = target.replace(/^https?:\/\//,'');
+  return 'https://r.jina.ai/http://' + noScheme;
+}
+
+// 키워드 매칭
+function detectLicense(text){
+  const t = text.toLowerCase();
+  const isCCMeta = t.includes('"license":"creativecommon"');
+  const isStdMeta= t.includes('"license":"youtube"') || t.includes('standard youtube license');
+  const hasCCText= t.includes('creative commons') || t.includes('cc by') || t.includes('reuse allowed') || t.includes('크리에이티브 커먼즈') || t.includes('출처 표시 필요');
+  return {isCCMeta,isStdMeta,hasCCText};
+}
+
+async function fetchText(url){
+  const r = await fetch(url,{method:'GET'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  return await r.text();
+}
+
+async function checkLicense(){
+  const urlEl = document.getElementById('urlInput');
+  const resEl = document.getElementById('result');
+  const hintEl= document.getElementById('hint');
+  const dbgEl = document.getElementById('debug');
+
+  resEl.textContent='⏳ 분석 중...'; resEl.style.background='#facc15'; hintEl.textContent=''; dbgEl.textContent='';
+
+  // URL 정규화
+  let norm = normalizeYouTubeUrl(urlEl.value);
+  if(!norm){
+    resEl.textContent='❌ 유효한 유튜브 영상 URL을 입력하세요.';
+    resEl.style.background='#ef4444';
+    hintEl.textContent='예: https://www.youtube.com/watch?v=XXXXXXXXXXX  (youtu.be/…, /shorts/… 링크도 붙여넣기 가능)';
+    return;
+  }
+
+  // 폴백 대상들: 기본 → m.youtube → 원본 그대로
+  const targets = [
+    viaJina(norm),
+    viaJina(norm.replace('www.youtube.com','m.youtube.com')),
+    viaJina(urlEl.value.trim())
+  ];
+
+  let lastErr = null, raw = '';
+  let used = '';
+  for(const t of targets){
+    try{
+      raw = await fetchText(t);
+      used = t;
+      break;
+    }catch(e){
+      lastErr=e;
+    }
+  }
+
+  if(!raw){
+    resEl.textContent='⚠️ 분석 중 오류 발생. 잠시 후 다시 시도하세요.';
+    resEl.style.background='#f97316';
+    hintEl.textContent='네트워크/프록시 문제일 수 있어요. 다른 영상으로도 테스트해보세요.';
+    dbgEl.textContent = '마지막 오류: '+(lastErr?lastErr.message:'(정보 없음)');
+    return;
+  }
+
+  // 감지
+  const {isCCMeta,isStdMeta,hasCCText} = detectLicense(raw);
+
+  // 결과 표시
+  if(isCCMeta || hasCCText){
+    resEl.innerHTML='✅ <b>Creative Commons (CC BY)</b>로 감지됨 — 출처 표기 후 재사용 가능';
+    resEl.style.background='#22c55e';
+    hintEl.textContent='설명란/라이선스에 CC 문구가 표기된 영상입니다.';
+  }else if(isStdMeta){
+    resEl.innerHTML='❌ <b>표준 유튜브 라이선스</b> — 재가공/재업로드 불가';
+    resEl.style.background='#ef4444';
+    hintEl.textContent='링크 공유(클립)는 가능하지만, 다운로드·편집·재업로드는 불가합니다.';
+  }else{
+    resEl.innerHTML='⚠️ <b>라이선스 정보를 찾지 못했습니다</b>';
+    resEl.style.background='#facc15';
+    hintEl.textContent='설명란에 CC 문구가 없거나, 유튜브가 동적로딩으로 감추는 경우입니다. 영상 페이지에서 라이선스 항목을 직접 확인해 주세요.';
+  }
+
+  // 디버그 정보
+  const snippet = raw.slice(0, 1200);
+  dbgEl.textContent =
+    '요청 대상: '+used+'\n' +
+    '문자열 길이: '+raw.length+' bytes\n\n' +
+    '샘플(앞 1200자):\n' + snippet + '\n\n' +
+    '감지 플래그 → isCCMeta:'+isCCMeta+', hasCCText:'+hasCCText+', isStdMeta:'+isStdMeta;
+}
+</script>
+</body>
+</html>
